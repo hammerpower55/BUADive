@@ -22,7 +22,9 @@ fn find_onnxruntime_dll(model: &Path) -> Option<PathBuf> {
         PathBuf::from(r"C:\AppsNew\LocalJarvis\.venv\Lib\site-packages\onnxruntime\capi\onnxruntime.dll"),
         PathBuf::from(format!(r"{local_app_data}\Handy\onnxruntime.dll")),
     ];
-    candidates.into_iter().find(|p| p.is_file())
+    candidates
+        .into_iter()
+        .find(|p| buadive_core::paths::library_matches_current_arch(p))
 }
 
 fn ensure_ort_env(model: &Path) -> Result<Environment> {

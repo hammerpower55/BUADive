@@ -469,6 +469,56 @@ impl TranscribeEngine {
         Ok(engine)
     }
 
+    /// Loads `transcribe.dll` (and its sibling `ggml*.dll` backends), verifies every ABI struct
+    /// size against our Rust `#[repr(C)]` definitions, initializes dynamic backends, and returns
+    /// the library version string. Useful for smoke-testing native runtime builds.
+    pub fn verify_library(dll_path: &Path) -> Result<String> {
+        if !dll_path.is_file() {
+            return Err(anyhow!("Speech library not found at {}", dll_path.display()));
+        }
+        #[cfg(windows)]
+        if let Some(dir) = dll_path.parent() {
+            let current_path = std::env::var("PATH").unwrap_or_default();
+            let dir_str = dir.to_string_lossy();
+            if !current_path.contains(dir_str.as_ref()) {
+                unsafe {
+                    std::env::set_var("PATH", format!("{};{}", dir_str, current_path));
+                }
+            }
+        }
+        let lib = unsafe {
+            Library::new(dll_path)
+                .with_context(|| format!("failed to load {}", dll_path.display()))?
+        };
+        unsafe {
+            let fn_abi_size: FnAbiStructSize = *lib.get(b"transcribe_abi_struct_size\0")?;
+            verify_struct_size(fn_abi_size, "transcribe_model_load_params", TRANSCRIBE_ABI_MODEL_LOAD_PARAMS, std::mem::size_of::<TranscribeModelLoadParams>())?;
+            verify_struct_size(fn_abi_size, "transcribe_session_params", TRANSCRIBE_ABI_SESSION_PARAMS, std::mem::size_of::<TranscribeSessionParams>())?;
+            verify_struct_size(fn_abi_size, "transcribe_run_params", TRANSCRIBE_ABI_RUN_PARAMS, std::mem::size_of::<TranscribeRunParams>())?;
+            verify_struct_size(fn_abi_size, "transcribe_stream_params", TRANSCRIBE_ABI_STREAM_PARAMS, std::mem::size_of::<TranscribeStreamParams>())?;
+            verify_struct_size(fn_abi_size, "transcribe_stream_update", TRANSCRIBE_ABI_STREAM_UPDATE, std::mem::size_of::<TranscribeStreamUpdate>())?;
+            verify_struct_size(fn_abi_size, "transcribe_stream_text", TRANSCRIBE_ABI_STREAM_TEXT, std::mem::size_of::<TranscribeStreamText>())?;
+
+            let fn_init_backends: FnInitBackends = *lib.get(b"transcribe_init_backends\0")?;
+            let fn_version: FnVersion = *lib.get(b"transcribe_version\0")?;
+            let dir_c = dll_path
+                .parent()
+                .map(|p| CString::new(p.to_string_lossy().as_ref()).unwrap_or_default())
+                .unwrap_or_default();
+            let rc = fn_init_backends(dir_c.as_ptr());
+            if rc != TRANSCRIBE_OK {
+                return Err(anyhow!("transcribe_init_backends failed with code {rc}"));
+            }
+            let ver_ptr = fn_version();
+            let version = if ver_ptr.is_null() {
+                "unknown".to_string()
+            } else {
+                CStr::from_ptr(ver_ptr).to_string_lossy().to_string()
+            };
+            Ok(version)
+        }
+    }
+
     pub fn load(dll_path: &Path, model_path: &Path, n_threads: i32, use_vulkan: bool) -> Result<Self> {
         if !dll_path.is_file() {
             return Err(anyhow!("Speech library not found at {}", dll_path.display()));

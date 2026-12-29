@@ -23,26 +23,32 @@ const SLICE_MAX_ATTEMPTS: usize = 3;
 const USER_AGENT: &str = concat!("BUADive/", env!("CARGO_PKG_VERSION"));
 
 type PinnedFile = (&'static str, &'static str, u64, &'static str);
-#[cfg(windows)]
+const SILERO_VAD: PinnedFile = ("silero_vad.onnx", "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx", 2204103, "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31");
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const SPEECH: PinnedFile = ("speech.whl", "https://files.pythonhosted.org/packages/c1/f5/ec28c26e2b922bf108620beff7526b222820f6ed9608ab3216de38f7cb8f/transcribe_cpp_native-0.6.0-py3-none-win_amd64.whl", 18283895, "962831b15077339d2b2fbf3a70d8ade163e67941577f5ffbee3797e5a7d20d4f");
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const ONNX: PinnedFile = ("runtime.whl", "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl", 16698767, "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40");
+#[cfg(all(windows, target_arch = "aarch64"))]
+const ONNX: PinnedFile = ("runtime.whl", "https://files.pythonhosted.org/packages/5d/e1/2ee4e15cebe7c2868e1d9ef391450db0951e6bbb2f01b2eb926722e19397/onnxruntime-1.32.0-cp312-cp312-win_arm64.whl", 16030610, "64d394c69d561af3efd4d4f49dcac8f11d0ce135a20701c16d53b74056cd4cf8");
+#[cfg(all(windows, target_arch = "aarch64", buadive_embedded_speech_arm64))]
+const EMBEDDED_SPEECH_WHL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_speech_arm64.whl"));
 #[cfg(target_os = "macos")]
 const SPEECH: PinnedFile = ("speech.whl", "https://files.pythonhosted.org/packages/83/61/045b4540cae41707f09c71b584cf2dfcca9662b874f48fe8ce8a082fba6d/transcribe_cpp_native-0.6.0-py3-none-macosx_11_0_arm64.whl", 2838179, "cd55e62b8f164acb44d2a097c1b45ae919d37d819f2b6d86150b08bef44595f8");
 #[cfg(target_os = "macos")]
 const ONNX: PinnedFile = ("runtime.whl", "https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl", 22519308, "d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e");
 #[cfg(all(target_os="linux",not(any(target_arch="x86_64",target_arch="aarch64"))))]
 const RUNTIME: [PinnedFile; 0] = [];
-#[cfg(any(
-    not(target_os = "linux"),
-    target_arch = "x86_64",
-    target_arch = "aarch64"
+#[cfg(all(windows, target_arch = "aarch64"))]
+const RUNTIME: [PinnedFile; 2] = [ONNX, SILERO_VAD];
+#[cfg(all(
+    not(all(windows, target_arch = "aarch64")),
+    any(
+        not(target_os = "linux"),
+        target_arch = "x86_64",
+        target_arch = "aarch64"
+    )
 ))]
-const RUNTIME: [PinnedFile; 3] = [
-    SPEECH,
-    ONNX,
-    ("silero_vad.onnx", "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx", 2204103, "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"),
-];
+const RUNTIME: [PinnedFile; 3] = [SPEECH, ONNX, SILERO_VAD];
 
 fn model_file(model: SpeechModel) -> PinnedFile {
     match model {
@@ -534,8 +540,10 @@ pub fn download_mb(model: SpeechModel, runtime_ready: bool) -> u64 {
     (model_file(model).2 + runtime) >> 20
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const REQUIRED: [&str; 4] = [TRANSCRIBE_LIB, ONNX_LIB, "ggml.dll", "ggml-cpu-x64.dll"];
+#[cfg(all(windows, target_arch = "aarch64"))]
+const REQUIRED: [&str; 5] = [TRANSCRIBE_LIB, ONNX_LIB, "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
 #[cfg(target_os = "macos")]
 const REQUIRED: [&str; 6] = [TRANSCRIBE_LIB, ONNX_LIB, "libggml.dylib", "libggml-base.dylib", "libggml-cpu.dylib", "libggml-metal.dylib"];
 
@@ -582,8 +590,8 @@ fn library_name(name: &str) -> Option<&str> {
     (name == TRANSCRIBE_LIB || (name.starts_with("libggml") && name.ends_with(".dylib"))).then_some(name)
 }
 
-fn unpack(archive: &Path, root: &Path) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
+fn unpack_reader<R: Read + std::io::Seek>(reader: R, root: &Path) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(reader)?;
     for i in 0..zip.len() {
         let mut file = zip.by_index(i)?;
         let Some(path) = file.enclosed_name() else { continue };
@@ -595,19 +603,56 @@ fn unpack(archive: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn download(
+fn unpack(archive: &Path, root: &Path) -> Result<()> {
+    unpack_reader(std::fs::File::open(archive)?, root)
+}
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+fn unpack_embedded_arm64_speech(root: &Path) -> Result<()> {
+    // Remove stale x64 CPU-tier DLLs left by an earlier emulated install so ggml never probes them.
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let low = name.to_ascii_lowercase();
+            if (low.starts_with("ggml") && low.ends_with(".dll"))
+                && !buadive_core::paths::library_matches_current_arch(&path)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    #[cfg(buadive_embedded_speech_arm64)]
+    {
+        unpack_reader(std::io::Cursor::new(EMBEDDED_SPEECH_WHL), root)
+            .context("Failed to extract embedded Windows ARM64 speech runtime")?;
+        return Ok(());
+    }
+    #[cfg(not(buadive_embedded_speech_arm64))]
+    {
+        let already_present = [TRANSCRIBE_LIB, "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"]
+            .iter()
+            .all(|name| buadive_core::paths::library_matches_current_arch(&root.join(name)));
+        ensure!(
+            already_present,
+            "Windows ARM64 speech runtime was not embedded in this build. Rebuild with BUADIVE_EMBED_SPEECH_WHL set."
+        );
+        Ok(())
+    }
+}
+
+async fn download_files_and_verify(
     dir: &Path,
-    model: SpeechModel,
+    files: Vec<PinnedFile>,
     mut progress: impl FnMut(u8) + Send,
 ) -> Result<()> {
     let client = build_download_client(true)?;
     tokio::fs::create_dir_all(dir).await?;
-    #[cfg(target_os = "linux")]
-    ensure!(
-        !RUNTIME.is_empty(),
-        "This CPU needs a locally built speech runtime"
-    );
-    let files: Vec<PinnedFile> = RUNTIME.into_iter().chain([model_file(model)]).collect();
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    {
+        let root = dir.to_owned();
+        tokio::task::spawn_blocking(move || unpack_embedded_arm64_speech(&root)).await??;
+    }
     let total = files.iter().map(|f| f.2).sum::<u64>().max(1);
     let mut received = 0u64;
     for (name, url, size, hash) in files {
@@ -646,9 +691,51 @@ pub async fn download(
         progress(pct);
     }
     for name in REQUIRED {
-        ensure!(dir.join(name).is_file(), "Missing {name} in voice pack");
+        let p = dir.join(name);
+        ensure!(p.is_file(), "Missing {name} in voice pack");
+        #[cfg(windows)]
+        ensure!(
+            buadive_core::paths::library_matches_current_arch(&p),
+            "{name} does not match this Windows CPU architecture"
+        );
     }
     progress(100);
+    Ok(())
+}
+
+pub async fn download(
+    dir: &Path,
+    model: SpeechModel,
+    progress: impl FnMut(u8) + Send,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    ensure!(
+        !RUNTIME.is_empty(),
+        "This CPU needs a locally built speech runtime"
+    );
+    let files: Vec<PinnedFile> = RUNTIME.into_iter().chain([model_file(model)]).collect();
+    download_files_and_verify(dir, files, progress).await
+}
+
+#[cfg(all(windows, target_arch = "aarch64", buadive_embedded_speech_arm64))]
+#[tokio::test]
+#[ignore = "Downloads ARM64 ONNX Runtime + Silero VAD (~18 MB) and verifies embedded ARM64 transcribe.dll"]
+async fn verify_arm64_runtime() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("buadive-arm64-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path)?;
+    download_files_and_verify(&path, RUNTIME.into_iter().collect(), |p| {
+        if p % 25 == 0 {
+            println!("runtime {p}%");
+        }
+    })
+    .await?;
+    let ver = buadive_voice::TranscribeEngine::verify_library(&path.join(TRANSCRIBE_LIB))?;
+    println!("Verified native ARM64 transcribe.dll version {ver}");
+    assert_eq!(ver, "0.6.0");
+    let vad = buadive_voice::VadEngine::load_or_fallback(&path.join("silero_vad.onnx"), 512, 32);
+    assert_eq!(vad.label(), "Silero Neural VAD");
+    let _ = std::fs::remove_dir_all(&path);
     Ok(())
 }
 

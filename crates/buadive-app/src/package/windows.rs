@@ -13,6 +13,9 @@ use windows::{
     },
     core::{HSTRING, Interface},
 };
+#[cfg(target_arch = "aarch64")]
+pub const ASSET: &str = "BUA-Dive-Setup-arm64.exe";
+#[cfg(not(target_arch = "aarch64"))]
 pub const ASSET: &str = "BUA-Dive-Setup.exe";
 
 pub fn installed_path() -> Result<PathBuf> {
@@ -100,7 +103,15 @@ pub fn setup(source: &Path, launch: bool) -> Result<()> {
 
 pub fn is_setup(path: &Path) -> bool {
     path.file_name().and_then(|f| f.to_str()).is_some_and(|s| {
-        s.eq_ignore_ascii_case(ASSET) || s.to_ascii_lowercase().starts_with("bua-dive-setup (")
+        let low = s.to_ascii_lowercase();
+        let stem = ASSET
+            .strip_suffix(".exe")
+            .unwrap_or(ASSET)
+            .to_ascii_lowercase();
+        s.eq_ignore_ascii_case(ASSET)
+            || low.starts_with(&format!("{stem} ("))
+            || s.eq_ignore_ascii_case("BUA-Dive-Setup.exe")
+            || low.starts_with("bua-dive-setup (")
     })
 }
 
@@ -114,6 +125,18 @@ pub fn report_error(error: &anyhow::Error) {
             MB_ICONERROR,
         );
     }
+}
+
+#[test]
+fn setup_filename_matches_installer_and_duplicate_downloads() {
+    assert!(is_setup(Path::new(r"C:\Downloads\BUA-Dive-Setup.exe")));
+    assert!(is_setup(Path::new(r"C:\Downloads\BUA-Dive-Setup (1).exe")));
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert!(is_setup(Path::new(r"C:\Downloads\BUA-Dive-Setup-arm64.exe")));
+        assert!(is_setup(Path::new(r"C:\Downloads\BUA-Dive-Setup-arm64 (2).exe")));
+    }
+    assert!(!is_setup(Path::new(r"C:\Programs\BUA Dive\buadive.exe")));
 }
 
 #[test]

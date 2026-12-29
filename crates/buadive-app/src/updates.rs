@@ -26,7 +26,9 @@ use tokio::io::AsyncWriteExt;
 const REPO: &str = "AliSharjeell/BUADive";
 const LIMIT: u64 = 128 * 1024 * 1024;
 const SIG_LIMIT: u64 = 4096;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "aarch64"))]
+const SIG_ASSET: &str = "BUA-Dive-Setup-arm64.exe.sig";
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const SIG_ASSET: &str = "BUA-Dive-Setup.exe.sig";
 #[cfg(target_os = "macos")]
 const SIG_ASSET: &str = "BUA-Dive-macOS-arm64.zip.sig";

@@ -277,10 +277,12 @@ pub fn winget_package(command: &str) -> Option<&'static str> {
 /// keeps its original name (Codex ships as `codex-x86_64-pc-windows-msvc.exe`).
 fn resolve_winget_package(command: &str, packages: &Path) -> Option<PathBuf> {
     let prefix = format!("{}_", winget_package(command)?);
-    let names = [
+    let mut names = vec![
         format!("{command}.exe"),
         format!("{command}-{}-pc-windows-msvc.exe", std::env::consts::ARCH),
     ];
+    #[cfg(target_arch = "aarch64")]
+    names.push(format!("{command}-x86_64-pc-windows-msvc.exe"));
     std::fs::read_dir(packages).ok()?.flatten()
         .filter(|dir| dir.file_name().to_string_lossy().starts_with(&prefix))
         .flat_map(|dir| names.iter().map(move |name| dir.path().join(name)))

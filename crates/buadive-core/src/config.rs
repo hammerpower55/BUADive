@@ -324,16 +324,18 @@ fn default_voice_paths() -> [String; 3] {
     let legacy_model = pack.join("nemotron-3.5-asr-streaming-0.6b-Q5_K_M.gguf");
     let vad = pack.join("silero_vad.onnx");
     let dll = pack.join("transcribe.dll");
-    let pack_runtime = dll.is_file() && vad.is_file() && pack.join("onnxruntime.dll").is_file();
+    let dll_ok = crate::paths::library_matches_current_arch(&dll);
+    let onnx_ok = crate::paths::library_matches_current_arch(&pack.join("onnxruntime.dll"));
+    let pack_runtime = dll_ok && vad.is_file() && onnx_ok;
     let installed =
         pack_runtime && (cohere_pack.is_file() || moonshine_pack.is_file() || legacy_model.is_file());
 
     // Default cleanly to the per-user voice-0.6 pack directory (never hardcoded maintainer paths!).
-    // Probe Handy's installed DLL only if it actually exists on this machine.
+    // Probe Handy's installed DLL only if it actually exists on this machine and matches our CPU arch.
     let handy_dll = base.join("Handy").join("transcribe.dll");
-    let transcribe_dll_path = if pack_runtime || dll.is_file() {
+    let transcribe_dll_path = if pack_runtime || dll_ok {
         dll.to_string_lossy().into_owned()
-    } else if handy_dll.is_file() {
+    } else if crate::paths::library_matches_current_arch(&handy_dll) {
         handy_dll.to_string_lossy().into_owned()
     } else {
         dll.to_string_lossy().into_owned()

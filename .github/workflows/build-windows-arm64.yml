@@ -1,0 +1,268 @@
+name: Build BUA Dive for Windows ARM64 (Private Artifact)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-arm64]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-speech-runtime-arm64:
+    name: Build transcribe.cpp v0.6.0 (Windows ARM64)
+    runs-on: windows-11-arm
+    steps:
+      - name: Check toolchain and install Ninja / LLVM if needed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Processor architecture: $env:PROCESSOR_ARCHITECTURE"
+          Get-PSDrive C | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}}
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vsPath = & $vsWhere -latest -products * -property installationPath
+            $vsLlvm = Join-Path $vsPath "VC\Tools\Llvm\ARM64\bin"
+            if (Test-Path (Join-Path $vsLlvm "clang.exe")) {
+              Write-Host "Using VS bundled ARM64 LLVM at $vsLlvm"
+              Add-Content -Path $env:GITHUB_PATH -Value $vsLlvm
+              $env:PATH = "$vsLlvm;$env:PATH"
+            } else {
+              choco install llvm -y --no-progress
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+              $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+            }
+          }
+          cmake --version
+          ninja --version
+          clang --version
+
+      - name: Clone transcribe.cpp v0.6.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --depth 1 --branch v0.6.0 https://github.com/handy-computer/transcribe.cpp.git transcribe-src
+          git -C transcribe-src rev-parse HEAD
+
+      - name: Write Snapdragon X (ARMv8.7-A, no SVE) LLVM toolchain file
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          set(CMAKE_SYSTEM_NAME Windows)
+          set(CMAKE_SYSTEM_PROCESSOR arm64)
+
+          set(target arm64-pc-windows-msvc)
+
+          set(CMAKE_C_COMPILER   clang)
+          set(CMAKE_CXX_COMPILER clang++)
+
+          set(CMAKE_C_COMPILER_TARGET   ${target})
+          set(CMAKE_CXX_COMPILER_TARGET ${target})
+          set(CMAKE_ASM_COMPILER_TARGET ${target})
+
+          # Target Snapdragon X (Qualcomm Oryon ARMv8.7-A + FP16 + DotProd + I8MM; explicitly no SVE/SVE2)
+          set(arch_c_flags "-march=armv8.7-a+fp16+dotprod+i8mm -fvectorize -ffp-model=fast -fno-finite-math-only")
+          set(warn_c_flags "-Wno-format -Wno-unused-variable -Wno-unused-function -Wno-gnu-zero-variadic-macro-arguments")
+
+          set(CMAKE_C_FLAGS_INIT   "${arch_c_flags} ${warn_c_flags}")
+          set(CMAKE_CXX_FLAGS_INIT "${arch_c_flags} ${warn_c_flags}")
+          '@ | Set-Content -LiteralPath transcribe-src/arm64-windows-oryon.cmake -Encoding ascii
+
+      - name: Configure and build transcribe.dll + ggml DLLs (ARM64)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (
+            for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSINSTALL=%%i"
+          )
+          echo Using VS at: %VSINSTALL%
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" arm64
+          if errorlevel 1 exit /b 1
+          cmake -S transcribe-src -B transcribe-build -G Ninja ^
+            -DCMAKE_TOOLCHAIN_FILE=arm64-windows-oryon.cmake ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DTRANSCRIBE_BUILD_SHARED=ON ^
+            -DTRANSCRIBE_GGML_BACKEND_DL=ON ^
+            -DTRANSCRIBE_USE_OPENMP=OFF ^
+            -DTRANSCRIBE_USE_SYSTEM_BLAS=OFF ^
+            -DTRANSCRIBE_BUILD_TESTS=OFF ^
+            -DTRANSCRIBE_BUILD_EXAMPLES=OFF ^
+            -DTRANSCRIBE_BUILD_TOOLS=OFF ^
+            -DTRANSCRIBE_VULKAN=OFF ^
+            -DGGML_NATIVE=OFF ^
+            -DGGML_CPU_ALL_VARIANTS=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build transcribe-build --config Release -j 4
+          if errorlevel 1 exit /b 1
+
+      - name: Verify PE architecture, ABI exports, and package runtime archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = Join-Path $PWD "transcribe-build\bin"
+          if (-not (Test-Path $binDir)) { throw "Missing $binDir" }
+          $dlls = Get-ChildItem -Path $binDir -Filter "*.dll" -Recurse
+          Write-Host "Built DLLs:"
+          $dlls | ForEach-Object { Write-Host "  $($_.FullName) ($($_.Length) bytes)" }
+
+          $stage = Join-Path $PWD "stage\transcribe_cpp_native\_native"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          foreach ($dll in $dlls) {
+            Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $stage $dll.Name) -Force
+          }
+
+          foreach ($dll in (Get-ChildItem -Path $stage -Filter "*.dll")) {
+            $bytes = [System.IO.File]::ReadAllBytes($dll.FullName)
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            Write-Host ("PE machine for {0}: 0x{1:X4}" -f $dll.Name, $machine)
+            if ($machine -ne 0xAA64) {
+              throw "$($dll.Name) is not ARM64 (got 0x$($machine.ToString('X4')))"
+            }
+          }
+
+          foreach ($req in @("transcribe.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll")) {
+            if (-not (Test-Path (Join-Path $stage $req))) {
+              throw "Missing required DLL: $req"
+            }
+          }
+
+          python -c @"
+          import ctypes, os
+          stage = r'$stage'
+          os.add_dll_directory(stage)
+          lib = ctypes.CDLL(os.path.join(stage, 'transcribe.dll'))
+          lib.transcribe_version.restype = ctypes.c_char_p
+          lib.transcribe_init_backends.argtypes = [ctypes.c_char_p]
+          lib.transcribe_init_backends.restype = ctypes.c_int
+          lib.transcribe_abi_struct_size.argtypes = [ctypes.c_int]
+          lib.transcribe_abi_struct_size.restype = ctypes.c_size_t
+          ver = lib.transcribe_version().decode()
+          rc = lib.transcribe_init_backends(stage.encode('utf-8'))
+          sizes = [lib.transcribe_abi_struct_size(i) for i in (0, 1, 2, 3, 9, 10)]
+          print('transcribe_version =', ver)
+          print('init_backends rc =', rc)
+          print('abi struct sizes =', sizes)
+          assert ver == '0.6.0', f'unexpected version: {ver}'
+          assert rc == 0, f'init_backends failed: {rc}'
+          assert all(s > 0 for s in sizes), f'bad struct sizes: {sizes}'
+          "@
+          if ($LASTEXITCODE -ne 0) { throw "Python ctypes smoke test failed" }
+
+          $outDir = Join-Path $PWD "dist"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $whl = Join-Path $outDir "transcribe_cpp_native-0.6.0-py3-none-win_arm64.whl"
+          python -c @"
+          import os, zipfile
+          stage = r'$stage'
+          out = r'$whl'
+          with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for name in sorted(os.listdir(stage)):
+                  if name.lower().endswith('.dll'):
+                      full = os.path.join(stage, name)
+                      zi = zipfile.ZipInfo(f'transcribe_cpp_native/_native/{name}', date_time=(2026, 12, 29, 0, 0, 0))
+                      zi.compress_type = zipfile.ZIP_DEFLATED
+                      with open(full, 'rb') as f:
+                          zf.writestr(zi, f.read())
+          "@
+          if ($LASTEXITCODE -ne 0) { throw "Packaging speech runtime archive failed" }
+
+          $info = Get-Item -LiteralPath $whl
+          $hash = (Get-FileHash -LiteralPath $whl -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "SPEECH_WHL_SIZE=$($info.Length)"
+          Write-Host "SPEECH_WHL_SHA256=$hash"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcribe-runtime-arm64
+          path: dist/transcribe_cpp_native-0.6.0-py3-none-win_arm64.whl
+          retention-days: 1
+          if-no-files-found: error
+
+  build-installer-arm64:
+    name: Build & Verify BUA Dive Windows ARM64 Installer
+    needs: build-speech-runtime-arm64
+    runs-on: windows-11-arm
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: transcribe-runtime-arm64
+          path: arm64-speech
+
+      - name: Configure embedded ARM64 speech runtime and Rust target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $whl = (Resolve-Path -LiteralPath "arm64-speech\transcribe_cpp_native-0.6.0-py3-none-win_arm64.whl").Path
+          Add-Content -Path $env:GITHUB_ENV -Value "BUADIVE_EMBED_SPEECH_WHL=$whl"
+          rustup show
+          rustup target add aarch64-pc-windows-msvc
+          Get-PSDrive C | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}}
+
+      - name: Run workspace tests on native Windows ARM64
+        run: cargo test --locked --workspace
+
+      - name: Verify native ARM64 speech + Silero ONNX VAD runtime end-to-end
+        run: cargo test --locked -p buadive-app verify_arm64_runtime -- --ignored --nocapture
+
+      - name: Run Dive Arena replay gates on native Windows ARM64
+        run: cargo run --locked -p buadive-app --bin buadive -- arena --trials 20
+
+      - name: Reclaim dev build artifacts before release LTO build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path target\debug) {
+            Remove-Item -LiteralPath target\debug -Recurse -Force
+          }
+          Get-PSDrive C | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}}
+
+      - name: Build Windows ARM64 installer (Snapdragon X ARMv8.7-A, static CRT)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package.ps1 -Arch arm64 -Jobs 4
+          $setup = (Resolve-Path -LiteralPath "target\release\BUA-Dive-Setup-arm64.exe").Path
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $setup).Length
+          "$hash  BUA-Dive-Setup-arm64.exe" | Set-Content -LiteralPath "target\release\SHA256SUMS.txt" -Encoding ascii
+          @"
+          Artifact: BUA-Dive-Setup-arm64.exe
+          Architecture: Windows ARM64 (aarch64-pc-windows-msvc, PE 0xAA64)
+          Target CPU Features: +crt-static,+neon,+crc,+lse,+rdm,+rcpc,+dotprod,+fp16,+i8mm,+bf16 (Snapdragon X / Oryon; no SVE/SVE2)
+          Embedded Speech Runtime: transcribe.cpp v0.6.0 ARM64 (armv8.7-a+fp16+dotprod+i8mm)
+          ONNX Runtime: onnxruntime 1.32.0 win_arm64
+          SizeBytes: $size
+          SHA256: $hash
+          Commit: $env:GITHUB_SHA
+          "@ | Set-Content -LiteralPath "target\release\build-info.txt" -Encoding ascii
+          Get-Content -LiteralPath "target\release\build-info.txt"
+
+      - name: End-to-end installer smoke test (Install + Replace + Shortcut + Launch)
+        shell: pwsh
+        run: ./scripts/test-setup.ps1 -Setup target\release\BUA-Dive-Setup-arm64.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buadive-windows-arm64-installer
+          path: |
+            target/release/BUA-Dive-Setup-arm64.exe
+            target/release/SHA256SUMS.txt
+            target/release/build-info.txt
+          retention-days: 1
+          if-no-files-found: error

@@ -139,7 +139,11 @@ pub async fn speech_runtime() -> Result<()> {
     .iter()
     .any(|name| !system.join(name).is_file());
     if missing() {
-        install_package("Microsoft.VCRedist.2015+.x64").await?;
+        #[cfg(target_arch = "aarch64")]
+        const VCREDIST_ID: &str = "Microsoft.VCRedist.2015+.arm64";
+        #[cfg(not(target_arch = "aarch64"))]
+        const VCREDIST_ID: &str = "Microsoft.VCRedist.2015+.x64";
+        install_package(VCREDIST_ID).await?;
         ensure!(!missing(), "Visual C++ Runtime files are missing. Repair it in Windows Settings, then retry.");
     }
     Ok(())

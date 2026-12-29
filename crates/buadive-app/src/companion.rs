@@ -794,7 +794,7 @@ impl CompanionState {
         let vad_path = std::path::Path::new(&self.cfg_snapshot.voice.vad_model_path);
         let dll_supports_cohere2 = self.cfg_snapshot.voice.transcribe_dll_path.contains("voice-0.6")
             || self.voice_ui.backend_label.contains("0.6.");
-        let runtime_ready = dll_path.is_file()
+        let runtime_ready = buadive_core::paths::library_matches_current_arch(dll_path)
             && vad_path.is_file()
             && (model != SpeechModel::Cohere2Nano || dll_supports_cohere2);
         self.installing = Some(0);
@@ -2326,7 +2326,7 @@ fn voice_setup(s: &CompanionState, k: &Kit) -> El {
         if s.speech_model == SpeechModel::Moonshine && SpeechModel::Cohere2Nano.installed_path().is_none() {
             let dll_ok = s.cfg_snapshot.voice.transcribe_dll_path.contains("voice-0.6")
                 || s.voice_ui.backend_label.contains("0.6.");
-            let runtime_ready = std::path::Path::new(&s.cfg_snapshot.voice.transcribe_dll_path).is_file()
+            let runtime_ready = buadive_core::paths::library_matches_current_arch(std::path::Path::new(&s.cfg_snapshot.voice.transcribe_dll_path))
                 && std::path::Path::new(&s.cfg_snapshot.voice.vad_model_path).is_file()
                 && dll_ok;
             let mb = crate::install::download_mb(SpeechModel::Cohere2Nano, runtime_ready);
@@ -2353,7 +2353,7 @@ fn voice_setup(s: &CompanionState, k: &Kit) -> El {
     if let Some(error) = &s.setup_error {
         panel = panel.child(text(error.clone()).w_full().max_w(440.).wrap().color(warning_color()));
     }
-    let runtime_ready = std::path::Path::new(&s.cfg_snapshot.voice.transcribe_dll_path).is_file()
+    let runtime_ready = buadive_core::paths::library_matches_current_arch(std::path::Path::new(&s.cfg_snapshot.voice.transcribe_dll_path))
         && std::path::Path::new(&s.cfg_snapshot.voice.vad_model_path).is_file();
     let label = if s.setup_error.is_some() {
         format!("Retry {model} download")
