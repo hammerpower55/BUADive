@@ -37,11 +37,13 @@ try {
             Write-Output "$scenario passed. Verified installed bytes, shortcut and running application."
         } finally {
             if (!$installer.HasExited) { $installer.Kill() }
-            Get-CimInstance Win32_Process -Filter "ParentProcessId = $($installer.Id)" |
+            Get-CimInstance Win32_Process |
                 Where-Object { $_.ExecutablePath -eq $target } |
                 ForEach-Object {
                     $app = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
-                    if ($app -and $app.Path -eq $target) { $app.Kill(); $app.WaitForExit() }
+                    if ($app -and $app.Path -eq $target) {
+                        try { $app.Kill(); [void]$app.WaitForExit(5000) } catch {}
+                    }
                 }
         }
     }
@@ -53,7 +55,15 @@ try {
     if (Test-Path -LiteralPath $root) {
         $resolved = (Resolve-Path -LiteralPath $root).Path
         if ($resolved -eq $root -and (Split-Path $resolved -Leaf) -match '^dive-setup-[a-f0-9-]{36}$') {
-            Remove-Item -LiteralPath $resolved -Recurse -Force
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $resolved -Recurse -Force
+                    break
+                } catch {
+                    if ($attempt -eq 19) { throw }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
         }
     }
 }
